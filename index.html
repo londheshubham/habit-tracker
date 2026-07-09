@@ -286,19 +286,98 @@ let streakCache={};
 let trophyCache=null;
 function uid(){ return 'h'+(uidCounter++)+'_'+Math.random().toString(36).slice(2,7); }
 
-// ---------- storage layer (Claude window.storage, falls back to localStorage) ----------
+// ---------- storage layer (IndexedDB primary, mirrored to localStorage) ----------
+const DB_NAME='habit-ledger-storage';
+const DB_VERSION=1;
+const DB_STORE='records';
+const hasIndexedDB = typeof indexedDB!=='undefined';
 const hasAppStorage = typeof window!=='undefined' && window.storage && typeof window.storage.get==='function';
+let idbOpenPromise=null;
+
+function openIDB(){
+  if(!hasIndexedDB) return Promise.resolve(null);
+  if(!idbOpenPromise){
+    idbOpenPromise = new Promise(resolve=>{
+      const req=indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded=()=>{
+        const db=req.result;
+        if(!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
+      };
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>{ console.warn('IndexedDB unavailable', req.error); resolve(null); };
+      req.onblocked=()=>console.warn('IndexedDB upgrade blocked by another open tab');
+    });
+  }
+  return idbOpenPromise;
+}
+
+async function idbGet(key){
+  const db=await openIDB(); if(!db) return null;
+  return new Promise(resolve=>{
+    const tx=db.transaction(DB_STORE,'readonly');
+    const req=tx.objectStore(DB_STORE).get(key);
+    req.onsuccess=()=>resolve(req.result===undefined?null:req.result);
+    req.onerror=()=>resolve(null);
+  });
+}
+
+async function idbSet(key,value){
+  const db=await openIDB(); if(!db) return false;
+  return new Promise(resolve=>{
+    const tx=db.transaction(DB_STORE,'readwrite');
+    tx.objectStore(DB_STORE).put(value,key);
+    tx.oncomplete=()=>resolve(true);
+    tx.onerror=()=>{ console.warn('IndexedDB write failed', tx.error); resolve(false); };
+  });
+}
+
+async function idbListKeys(prefix){
+  const db=await openIDB(); if(!db) return [];
+  return new Promise(resolve=>{
+    const tx=db.transaction(DB_STORE,'readonly');
+    const req=tx.objectStore(DB_STORE).getAllKeys();
+    req.onsuccess=()=>resolve(req.result.filter(k=>String(k).startsWith(prefix)));
+    req.onerror=()=>resolve([]);
+  });
+}
+
 async function storageGet(key){
-  if(hasAppStorage){ try{ const res=await window.storage.get(key,false); return res?res.value:null; }catch(e){ return null; } }
-  try{ return localStorage.getItem(key); }catch(e){ return null; }
+  const idbVal=await idbGet(key);
+  if(idbVal!==null) return idbVal;
+
+  if(hasAppStorage){
+    try{
+      const res=await window.storage.get(key,false);
+      if(res && res.value!==null && res.value!==undefined){
+        await idbSet(key,res.value);
+        try{ localStorage.setItem(key,res.value); }catch(e){}
+        return res.value;
+      }
+    }catch(e){}
+  }
+
+  try{
+    const localVal=localStorage.getItem(key);
+    if(localVal!==null) await idbSet(key,localVal);
+    return localVal;
+  }catch(e){ return null; }
 }
 async function storageSet(key,value){
-  if(hasAppStorage){ try{ await window.storage.set(key,value,false); return true; }catch(e){ console.error(e); return false; } }
-  try{ localStorage.setItem(key,value); return true; }catch(e){ console.error(e); return false; }
+  let saved=await idbSet(key,value);
+  if(hasAppStorage){ try{ await window.storage.set(key,value,false); saved=true; }catch(e){ console.error(e); } }
+  try{ localStorage.setItem(key,value); saved=true; }catch(e){ console.error(e); }
+  return saved;
 }
 async function storageListKeys(prefix){
-  if(hasAppStorage){ try{ const res=await window.storage.list(prefix,false); return res?res.keys:[]; }catch(e){ return []; } }
-  try{ return Object.keys(localStorage).filter(k=>k.startsWith(prefix)); }catch(e){ return []; }
+  const keys=new Set(await idbListKeys(prefix));
+  if(hasAppStorage){
+    try{
+      const res=await window.storage.list(prefix,false);
+      if(res && res.keys) res.keys.forEach(k=>keys.add(k));
+    }catch(e){}
+  }
+  try{ Object.keys(localStorage).filter(k=>k.startsWith(prefix)).forEach(k=>keys.add(k)); }catch(e){}
+  return Array.from(keys);
 }
 
 const SETTINGS_KEY='habit-tracker:settings';

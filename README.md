@@ -11,4 +11,4 @@ A small device-local habit tracker that can be installed as a PWA.
 
 After deploy, share the Vercel URL. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap Share, then choose **Add to Home Screen**.
 
-Habit data is stored locally in each person's browser. Sharing the link does not share habit data between users.
+Habit data is stored locally in each person's browser using IndexedDB, with localStorage as a fallback mirror. Sharing the link does not share habit data between users.
